@@ -20,9 +20,9 @@
 
 | 决策项 | 取值 | 依据 |
 |---|---|---|
-| 探测目标 | `GET https://aiapi.clodhost.com/api/health` | 唯一能证明**后端进程存活**的免鉴权端点 |
+| 探测目标 | `GET https://aiapi.clodhost.com/api/ping` | 唯一返回 `200` 的免鉴权健康端点；`/api/health`（401）作备选 |
 | 频率 | **每 10 分钟**（`*/10 * * * *`） | 阈值 30 分钟，留 3 倍余量对抗 GitHub cron 漂移 |
-| 健康判定 | `401` 也算成功 | 鉴权中间件已应答 = 后端活着；此站默认就返回 401 |
+| 健康判定 | `200` 为主，`401` 也判成功 | `/api/ping` 正常返回 200；`/api/health` 走鉴权层返回 401，同样证明后端活着 |
 | 重试 | 最多 4 次，总预算 120s | 覆盖 20s 唤醒 + 抖动 |
 | 503 处理 | 优先服从 `Retry-After`（上限 45s），否则退避 5/10/20s | 冷启动期不宜高频打点 |
 | 告警 | 失败建 Issue 去重 + 恢复自动关闭 + 可选 Webhook | 避免刷屏，又能闭环 |
@@ -30,7 +30,7 @@
 
 ---
 
-## 2. 为什么探针必须打 `/api/health`
+## 2. 为什么探针必须打 `/api/*`
 
 实测结果（2026-12-04，Cloudflare 前置）：
 
@@ -40,13 +40,16 @@
 | `/health` | `200` + **同一份 SPA HTML** | ❌ 假健康检查 |
 | `/ping` | `200` + 同一份 SPA HTML | ❌ |
 | `/zzz-random` | `200` + 同一份 SPA HTML | ❌ 通配兜底，任何路径都 200 |
-| `/api/health` | `401` + `{"error":{"message":"Authentication required"}}`，77 B，TTFB 0.6–1.2s | ✅ **后端已应答** |
+| **`/api/ping`** | **`200` + `{"status":"ok","timestamp":"..."}`，`cf-cache-status: DYNAMIC`** | ✅ **首选** |
+| `/api/health` | `401` + `{"error":{"message":"Authentication required"}}`，77 B | ✅ 备选（401 同样证明后端存活） |
 | `/api/models` | `401` JSON | ✅ 备选 |
 | `/api/v1/models`、`/v1/chat/completions` | `404` HTML | ❌ 路径不存在 |
 
 **这是本方案最容易踩的坑**：`/health`、`/ping` 看起来像健康检查，实际是前端 SPA 的 history 路由兜底，返回的是 `index.html`。用它做保活，即使后端已休眠也会拿到 200，你会得到「一直绿、但用户打不开」的假象，而且它拉的是完整 HTML + JS bundle，对服务的影响也更大。
 
-`/api/health` 走的是后端鉴权中间件：返回 `401` 说明进程在跑（只是你没带 key）。因此：
+必须打到 `/api/` 前缀下的真实接口。`/api/ping` 是最干净的：直接返回 `200`，且 `cf-cache-status: DYNAMIC` 说明**不被 Cloudflare 缓存**，每次请求都会真正到达源站——这一点很关键，如果端点被边缘缓存，ping 就只是在打 CDN，对源站毫无作用。
+
+`/api/health` 走鉴权中间件，返回 `401` 说明进程在跑（只是你没带 key）。因此脚本把 `401` 也判为健康：
 
 > **`401` 是健康信号，不是故障。** 不要把它"修正"成期望 200。
 

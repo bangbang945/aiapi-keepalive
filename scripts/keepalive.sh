@@ -3,7 +3,7 @@
 # keepalive.sh — 对目标服务执行一次带冷启动重试的保活探测
 #
 # 判定语义（针对 https://aiapi.clodhost.com/ 实测校准）：
-#   200 / 204 / 401 / 404 / 405 / 422  -> UP        后端进程已应答
+#   200 / 204 / 401 / 404 / 405 / 422  -> UP        后端进程已应答（/api/ping 正常返回 200）
 #   503                               -> SLEEPING  平台休眠/冷启动，等待后重试
 #   502 504 520 521 522 523 524       -> TRANSIENT 边缘层抖动，重试
 #   403                               -> BLOCKED   疑似 WAF 拦截，重试后仍失败则告警
@@ -14,7 +14,7 @@
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
-TARGET_URL="${TARGET_URL:-https://aiapi.clodhost.com/api/health}"
+TARGET_URL="${TARGET_URL:-https://aiapi.clodhost.com/api/ping}"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-4}"      # 总尝试次数
 TIMEOUT="${TIMEOUT:-25}"               # 单次请求超时（秒）
 JITTER_MAX="${JITTER_MAX:-60}"         # 启动随机抖动上限（秒）

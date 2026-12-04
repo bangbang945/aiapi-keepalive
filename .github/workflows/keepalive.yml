@@ -1,7 +1,7 @@
 name: keepalive
 
 # ---------------------------------------------------------------------------
-# 保活：每 10 分钟探测一次 /api/health（阈值 30 分钟，留 3 倍余量）
+# 保活：每 10 分钟探测一次 /api/ping（阈值 30 分钟，留 3 倍余量）
 # 只保留一个 cron，任务不带 if 条件，避免依赖 github.event.schedule 字符串比对
 # （该值无法在推送前验证，一旦不匹配会静默跳过，保活无声失效）
 # ---------------------------------------------------------------------------
@@ -42,7 +42,7 @@ jobs:
       - name: 探测
         id: probe
         env:
-          TARGET_URL: ${{ inputs.target_url != '' && inputs.target_url || 'https://aiapi.clodhost.com/api/health' }}
+          TARGET_URL: ${{ inputs.target_url != '' && inputs.target_url || 'https://aiapi.clodhost.com/api/ping' }}
           RESULT_FILE: ${{ runner.temp }}/keepalive-result.json
           LOG_FILE: ${{ runner.temp }}/keepalive.log
           ALERT_FILE: ${{ runner.temp }}/alert.md
