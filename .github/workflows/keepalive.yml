@@ -2,21 +2,26 @@ name: keepalive
 
 # ---------------------------------------------------------------------------
 # 保活：每 10 分钟探测一次 /api/health（阈值 30 分钟，留 3 倍余量）
-# 另附每月一次「仓库活跃度」提交，避免定时工作流 60 天无活动被自动停用
+# 只保留一个 cron，任务不带 if 条件，避免依赖 github.event.schedule 字符串比对
+# （该值无法在推送前验证，一旦不匹配会静默跳过，保活无声失效）
 # ---------------------------------------------------------------------------
 on:
   schedule:
     - cron: "*/10 * * * *"     # UTC，每 10 分钟
-    - cron: "23 4 1 * *"       # 每月 1 日 04:23 UTC，仅做活跃度提交
   workflow_dispatch:
     inputs:
       skip_jitter:
         description: "跳过随机抖动（手动测试用）"
         type: boolean
         default: true
+      target_url:
+        description: "临时覆盖探测地址（留空用默认，仅用于验证告警链路）"
+        type: string
+        required: false
+        default: ""
 
 permissions:
-  contents: write   # 月度活跃度提交需要
+  contents: read
   issues: write     # 失败告警写入 Issue
 
 # 同一时间只跑一个探测，避免卡住的任务堆积
@@ -24,13 +29,9 @@ concurrency:
   group: keepalive
   cancel-in-progress: false
 
-env:
-  TARGET_URL: "https://aiapi.clodhost.com/api/health"
-
 jobs:
   probe:
     name: probe
-    if: github.event_name != 'schedule' || github.event.schedule == '*/10 * * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 6          # 脚本内部预算 120s，留足余量
     steps:
@@ -41,6 +42,7 @@ jobs:
       - name: 探测
         id: probe
         env:
+          TARGET_URL: ${{ inputs.target_url != '' && inputs.target_url || 'https://aiapi.clodhost.com/api/health' }}
           RESULT_FILE: ${{ runner.temp }}/keepalive-result.json
           LOG_FILE: ${{ runner.temp }}/keepalive.log
           ALERT_FILE: ${{ runner.temp }}/alert.md
@@ -79,14 +81,10 @@ jobs:
             const { data } = await github.rest.search.issuesAndPullRequests({ q });
             if (data.total_count > 0) {
               const n = data.items[0].number;
-              await github.rest.issues.createComment({
-                ...context.repo, issue_number: n, body
-              });
+              await github.rest.issues.createComment({ ...context.repo, issue_number: n, body });
               core.notice(`已追加到现有告警 #${n}`);
             } else {
-              const { data: issue } = await github.rest.issues.create({
-                ...context.repo, title, body
-              });
+              const { data: issue } = await github.rest.issues.create({ ...context.repo, title, body });
               core.notice(`已创建告警 #${issue.number}`);
             }
 
@@ -126,28 +124,3 @@ jobs:
           fi
           payload=$(printf '{"msg_type":"text","content":{"text":"%s"}}' "$msg")
           curl -sS -m 10 -H 'Content-Type: application/json' -d "$payload" "$WEBHOOK" || true
-
-  # 定时工作流在仓库 60 天无提交后会被自动停用，这里每月提交一次时间戳兜底
-  keep-repo-active:
-    name: keep-repo-active
-    if: github.event_name == 'schedule' && github.event.schedule == '23 4 1 * *'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 提交活跃度时间戳
-        run: |
-          set -euo pipefail
-          mkdir -p .github
-          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/last-activity
-          git config user.name  "keepalive-bot"
-          git config user.email "keepalive-bot@users.noreply.github.com"
-          git add .github/last-activity
-          if git diff --cached --quiet; then
-            echo "无变更，跳过提交"
-            exit 0
-          fi
-          git commit -m "chore(keepalive): activity $(date -u +%Y-%m)"
-          git push

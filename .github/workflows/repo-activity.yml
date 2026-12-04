@@ -1,0 +1,36 @@
+name: repo-activity
+
+# ---------------------------------------------------------------------------
+# 定时工作流在仓库连续 60 天无提交后会被 GitHub 自动停用。
+# 这里每月提交一个时间戳文件，保证仓库始终有活动。
+# 单独成文件，不与保活工作流共用 cron，避免依赖 github.event.schedule 比对。
+# ---------------------------------------------------------------------------
+on:
+  schedule:
+    - cron: "23 4 1 * *"      # 每月 1 日 04:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  touch:
+    name: touch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 提交活跃度时间戳
+        run: |
+          set -euo pipefail
+          mkdir -p .github
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/last-activity
+          git config user.name  "keepalive-bot"
+          git config user.email "keepalive-bot@users.noreply.github.com"
+          git add .github/last-activity
+          if git diff --cached --quiet; then
+            echo "无变更，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore(keepalive): activity $(date -u +%Y-%m)"
+          git push
