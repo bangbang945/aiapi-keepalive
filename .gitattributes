@@ -1,0 +1,12 @@
+# 统一使用 LF，避免 Windows 下 autocrlf 把脚本改成 CRLF
+# （CRLF 的 bash 脚本在 Ubuntu runner 上会报 "bash\r: No such file or directory"）
+* text=auto eol=lf
+
+*.sh    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.js    text eol=lf
+*.mjs   text eol=lf
+*.toml  text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
