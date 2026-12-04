@@ -1,0 +1,21 @@
+name = "aiapi-keepalive"
+main = "keepalive-worker.js"
+compatibility_date = "2026-01-01"
+
+# 每 5 分钟一次（Workers Cron 最小粒度 1 分钟，这里 5 分钟足够，
+# 与 GitHub Actions 的 10 分钟互为冗余，实际间隔取 min）
+[triggers]
+crons = ["*/5 * * * *"]
+
+# 可选：记录上次结果，用于"恢复"通知去重
+# 创建：wrangler kv namespace create STATE
+# [[kv_namespaces]]
+# binding = "STATE"
+# id = "<你的 KV namespace id>"
+
+[vars]
+# feishu | dingtalk | slack | raw
+WEBHOOK_KIND = "feishu"
+
+# ALERT_WEBHOOK 不要写在明文 vars 里，用 secret：
+#   wrangler secret put ALERT_WEBHOOK

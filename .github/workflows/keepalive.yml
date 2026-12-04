@@ -1,0 +1,153 @@
+name: keepalive
+
+# ---------------------------------------------------------------------------
+# 保活：每 10 分钟探测一次 /api/health（阈值 30 分钟，留 3 倍余量）
+# 另附每月一次「仓库活跃度」提交，避免定时工作流 60 天无活动被自动停用
+# ---------------------------------------------------------------------------
+on:
+  schedule:
+    - cron: "*/10 * * * *"     # UTC，每 10 分钟
+    - cron: "23 4 1 * *"       # 每月 1 日 04:23 UTC，仅做活跃度提交
+  workflow_dispatch:
+    inputs:
+      skip_jitter:
+        description: "跳过随机抖动（手动测试用）"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # 月度活跃度提交需要
+  issues: write     # 失败告警写入 Issue
+
+# 同一时间只跑一个探测，避免卡住的任务堆积
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+env:
+  TARGET_URL: "https://aiapi.clodhost.com/api/health"
+
+jobs:
+  probe:
+    name: probe
+    if: github.event_name != 'schedule' || github.event.schedule == '*/10 * * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6          # 脚本内部预算 120s，留足余量
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
+      - name: 探测
+        id: probe
+        env:
+          RESULT_FILE: ${{ runner.temp }}/keepalive-result.json
+          LOG_FILE: ${{ runner.temp }}/keepalive.log
+          ALERT_FILE: ${{ runner.temp }}/alert.md
+          MAX_ATTEMPTS: "4"
+          TIMEOUT: "25"
+          BUDGET: "120"
+          JITTER_MAX: "60"
+          # 手动触发默认跳过抖动，方便立刻看到结果
+          SKIP_JITTER: ${{ (github.event_name == 'workflow_dispatch' && inputs.skip_jitter) && '1' || '0' }}
+          UA: "keepalive-bot/1.0 (+${{ github.server_url }}/${{ github.repository }})"
+        run: bash scripts/keepalive.sh
+
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keepalive-log-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/keepalive.log
+            ${{ runner.temp }}/keepalive-result.json
+            ${{ runner.temp }}/alert.md
+          retention-days: 7
+
+      - name: 失败告警（Issue，自动去重）
+        if: failure()
+        uses: actions/github-script@v7
+        env:
+          ALERT_FILE: ${{ runner.temp }}/alert.md
+        with:
+          script: |
+            const fs = require('fs');
+            const title = 'keepalive 保活失败';
+            let body = 'keepalive 探测失败，详情见 Actions 运行日志。';
+            try { body = fs.readFileSync(process.env.ALERT_FILE, 'utf8'); } catch (e) {}
+            const q = `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "${title}"`;
+            const { data } = await github.rest.search.issuesAndPullRequests({ q });
+            if (data.total_count > 0) {
+              const n = data.items[0].number;
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number: n, body
+              });
+              core.notice(`已追加到现有告警 #${n}`);
+            } else {
+              const { data: issue } = await github.rest.issues.create({
+                ...context.repo, title, body
+              });
+              core.notice(`已创建告警 #${issue.number}`);
+            }
+
+      - name: 恢复后自动关闭告警
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = 'keepalive 保活失败';
+            const q = `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "${title}"`;
+            const { data } = await github.rest.search.issuesAndPullRequests({ q });
+            for (const it of data.items) {
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number: it.number, body: '✅ 探测已恢复正常，自动关闭。'
+              });
+              await github.rest.issues.update({
+                ...context.repo, issue_number: it.number, state: 'closed'
+              });
+              core.notice(`已关闭 #${it.number}`);
+            }
+
+      # 可选：配置 ALERT_WEBHOOK（飞书/钉钉/Slack）后，异常与恢复都会推一条
+      - name: 可选 Webhook 通知
+        if: always()
+        env:
+          WEBHOOK: ${{ secrets.ALERT_WEBHOOK }}
+          OUTCOME: ${{ steps.probe.outcome }}
+        run: |
+          if [ -z "${WEBHOOK:-}" ]; then
+            echo "未配置 ALERT_WEBHOOK，跳过"
+            exit 0
+          fi
+          if [ "$OUTCOME" = "success" ]; then
+            msg="✅ keepalive 正常"
+          else
+            msg="🚨 keepalive 失败（$OUTCOME），详见 GitHub Issue"
+          fi
+          payload=$(printf '{"msg_type":"text","content":{"text":"%s"}}' "$msg")
+          curl -sS -m 10 -H 'Content-Type: application/json' -d "$payload" "$WEBHOOK" || true
+
+  # 定时工作流在仓库 60 天无提交后会被自动停用，这里每月提交一次时间戳兜底
+  keep-repo-active:
+    name: keep-repo-active
+    if: github.event_name == 'schedule' && github.event.schedule == '23 4 1 * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 提交活跃度时间戳
+        run: |
+          set -euo pipefail
+          mkdir -p .github
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/last-activity
+          git config user.name  "keepalive-bot"
+          git config user.email "keepalive-bot@users.noreply.github.com"
+          git add .github/last-activity
+          if git diff --cached --quiet; then
+            echo "无变更，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore(keepalive): activity $(date -u +%Y-%m)"
+          git push
